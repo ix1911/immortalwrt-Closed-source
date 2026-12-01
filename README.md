@@ -1,1 +1,1 @@
-# immortalwrt-CS
+# immortalwrt-閉源韌體
