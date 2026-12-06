@@ -1800,7 +1800,7 @@ jobs:
             done
           }
           wait_worker() {
-            local pid="$1" label="$2" logf="$3" max_wait="${4:-600}"
+            local pid="$1" label="$2" logf="$3" max_wait="${4:-600}" on_fail="${5:-fail}"
             local elapsed=0 rc=0
             echo ">>> 等待背景任務完成: ${label}..."
             while kill -0 "$pid" 2>/dev/null; do
@@ -1809,12 +1809,16 @@ jobs:
                 break
               fi
               if [ "$elapsed" -ge "$max_wait" ]; then
-                echo "::error::背景任務 '${label}' 超過 ${max_wait} 秒仍未完成，已強制終止！"
                 kill_tree "$pid" TERM
                 sleep 2
                 kill_tree "$pid" KILL
                 echo "===== ${label} 日誌內容 ====="
                 cat "$logf" 2>/dev/null || true
+                if [ "$on_fail" = "warn" ]; then
+                  echo "::warning::背景任務 '${label}' 超過 ${max_wait} 秒已略過（非阻斷）"
+                  return 0
+                fi
+                echo "::error::背景任務 '${label}' 超過 ${max_wait} 秒仍未完成，已強制終止！"
                 exit 1
               fi
               sleep 5
@@ -1827,6 +1831,10 @@ jobs:
             if [ "$rc" -ne 0 ]; then
               echo "===== ${label} 失敗日誌 (exit ${rc}) ====="
               cat "$logf" 2>/dev/null || true
+              if [ "$on_fail" = "warn" ]; then
+                echo "::warning::${label} 執行異常 (exit ${rc})，已安全略過（非阻斷）"
+                return 0
+              fi
               echo "::error::${label} 執行失敗 (exit ${rc})！"
               exit 1
             fi
@@ -1877,20 +1885,21 @@ jobs:
 
           GIT_NET_OPTS=(-c http.lowSpeedLimit=1000 -c http.lowSpeedTime=45 -c http.postBuffer=524288000)
 
-          # Worker 1: 清理 6 個最大預裝目錄快速釋放 ~27GB 空間並配置 4G Swap（防雙機型 Std+Pro / 1024K SquashFS 峰值 OOM 與爆盤）
+          # Worker 1: 清理 7 個最大預裝目錄快速釋放 ~28GB 空間並按需配置 4G Swap（不呼叫易卡死的 docker prune，全程帶進度日誌且非阻斷）
           (
-            set -euo pipefail
-            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/.ghcup
-            sudo docker system prune -af >/dev/null 2>&1 || true
-            if [ ! -f /swapfile ]; then
-              if (sudo fallocate -l 4G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none) &&                  sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then
-                echo "[CLEAN] 磁碟清理與 4G Swap 就緒"
+            echo "[CLEAN] 開始清理預裝目錄..."
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/.ghcup || true
+            echo "[CLEAN] 預裝目錄清理完成"
+            if swapon --show 2>/dev/null | grep -q .; then
+              echo "[CLEAN] 系統已啟用 Swap，無需重複建立"
+            elif [ ! -f /swapfile ]; then
+              if (timeout 30 sudo fallocate -l 4G /swapfile 2>/dev/null || timeout 90 sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none) && \
+                 sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile; then
+                echo "[CLEAN] 4G Swap 就緒"
               else
                 sudo rm -f /swapfile 2>/dev/null || true
-                echo "[CLEAN] 磁碟清理完成（略過 /swapfile 配置，續用系統既有記憶體）"
+                echo "[CLEAN] 略過 /swapfile 配置，續用系統既有記憶體"
               fi
-            else
-              echo "[CLEAN] 磁碟清理與既有 Swap 就緒"
             fi
           ) >/tmp/init_logs/clean.log 2>&1 </dev/null &
           PID_CLEAN=$!
@@ -2210,7 +2219,7 @@ jobs:
           sudo env DEBIAN_FRONTEND=noninteractive apt-get -qq clean </dev/null
           sudo timedatectl set-timezone "$TZ_NAME" 2>/dev/null || true
 
-          wait_worker "$PID_CLEAN" "磁碟清理與 Swap 建置" "/tmp/init_logs/clean.log" 180
+          wait_worker "$PID_CLEAN" "磁碟清理與 Swap 建置" "/tmp/init_logs/clean.log" 180 warn
           wait_worker "$PID_SRC" "閉源源碼與 5 路併發 Feeds 拉取" "/tmp/init_logs/src_feeds.log" 600
           [ -n "$PID_RTP" ] && wait_worker "$PID_RTP" "rtp2httpd 拉取" "/tmp/init_logs/rtp.log" 240
           [ -n "$PID_MIHOMO" ] && wait_worker "$PID_MIHOMO" "mihomo alpha-smart 下載與 UPX 壓縮" "/tmp/init_logs/mihomo.log" 360
