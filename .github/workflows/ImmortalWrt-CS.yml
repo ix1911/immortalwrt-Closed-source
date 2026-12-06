@@ -2220,6 +2220,8 @@ jobs:
           sudo timedatectl set-timezone "$TZ_NAME" 2>/dev/null || true
 
           wait_worker "$PID_CLEAN" "磁碟清理與 Swap 建置" "/tmp/init_logs/clean.log" 180 warn
+          ROOT_AVAIL_KB=$(df -Pk / | awk 'NR==2{print $4}' || echo 0)
+          [ "$ROOT_AVAIL_KB" -ge 20971520 ] || { echo "::error::根分區實際可用空間僅 $((ROOT_AVAIL_KB / 1048576)) GiB（低於 20 GiB 安全門檻），中止編譯以避免中途爆盤！"; df -hT /; exit 1; }
           wait_worker "$PID_SRC" "閉源源碼與 5 路併發 Feeds 拉取" "/tmp/init_logs/src_feeds.log" 600
           [ -n "$PID_RTP" ] && wait_worker "$PID_RTP" "rtp2httpd 拉取" "/tmp/init_logs/rtp.log" 240
           [ -n "$PID_MIHOMO" ] && wait_worker "$PID_MIHOMO" "mihomo alpha-smart 下載與 UPX 壓縮" "/tmp/init_logs/mihomo.log" 360
